@@ -7,30 +7,56 @@ on:
     paths:
       - '**.py'
       - '**.tf'
-      
-      
+  pull_request:
+    branches: [main, master]
+    paths:
+      - '.github/workflows/tag_release.yml'
+      - '.github/scripts/calver_tag.py'
+      - '.github/scripts/test_calver_tag.py'
+
+permissions:
+  contents: read
+
 concurrency:
-  group: 'publish-release'
+  group: publish-release-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
   cancel-in-progress: false
-      
-      
+
 jobs:
-  build:
+  validate:
     runs-on: ubuntu-latest
-    
     steps:
-      
-      - uses: actions/checkout@v4
-      
-      - name: Bump version and push tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test calendar tags in disposable Git repositories
+        run: python3 .github/scripts/test_calver_tag.py
+
+  build:
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and publish the UTC calendar tag
         id: tag_version
-        uses: mathieudutour/github-tag-action@v6.1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      
-      - name: Create a GitHub release
-        uses: ncipollo/release-action@v1
-        with:
-          tag: ${{ steps.tag_version.outputs.new_tag }}
-          name: Release ${{ steps.tag_version.outputs.new_tag }}
-          body: ${{ steps.tag_version.outputs.changelog }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(python3 .github/scripts/calver_tag.py)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release if absent
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag_version.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+          else
+            gh release create "$TAG" --verify-tag --title "Release $TAG" --generate-notes
+          fi
