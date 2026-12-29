@@ -13,6 +13,18 @@ SCRIPT = Path(__file__).with_name("calver_tag.py")
 DAY = date(2027, 1, 5)
 
 
+def init_repo(work):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(work), *args], text=True
+        ).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "calver@example.invalid")
+    git("config", "user.name", "CalVer Tests")
+    return git
+
+
 class CalVerTests(unittest.TestCase):
     def test_first_release(self):
         self.assertEqual(CALVER.choose_tag(["v0.0.53"], [], DAY), "v2027.01.05")
@@ -41,14 +53,7 @@ class CalVerTests(unittest.TestCase):
     def test_dry_run_annotated_collision_and_rerun(self):
         with tempfile.TemporaryDirectory() as work:
 
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", work, *args], text=True
-                ).strip()
-
-            git("init", "-q")
-            git("config", "user.email", "calver@example.invalid")
-            git("config", "user.name", "CalVer Tests")
+            git = init_repo(work)
             git("commit", "--allow-empty", "-qm", "Previous")
             base = datetime.now(timezone.utc).strftime("v%Y.%m.%d")
             git("tag", "-a", base, "-m", "Previous release")
@@ -80,6 +85,8 @@ class CalVerTests(unittest.TestCase):
             git("config", "user.email", "calver@example.invalid")
             git("config", "user.name", "CalVer Tests")
             git("remote", "add", "origin", str(remote))
+            git("commit", "--allow-empty", "-qm", "Earlier untagged commit")
+            stale = git("rev-parse", "HEAD")
             git("commit", "--allow-empty", "-qm", "First")
             base = datetime.now(timezone.utc).strftime("v%Y.%m.%d")
 
@@ -96,18 +103,15 @@ class CalVerTests(unittest.TestCase):
             self.assertEqual(publish(), base + ".2")
             self.assertEqual(git("rev-parse", base), first)
             self.assertEqual(git("rev-parse", base + ".2"), git("rev-parse", "HEAD"))
+            before = git("ls-remote", "--tags", "origin")
+            git("checkout", "--detach", stale)
+            self.assertEqual(publish(), "")
+            self.assertEqual(git("ls-remote", "--tags", "origin"), before)
 
     def test_latest_and_delayed_backfill(self):
         with tempfile.TemporaryDirectory() as work:
 
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", work, *args], text=True
-                ).strip()
-
-            git("init", "-q")
-            git("config", "user.email", "calver@example.invalid")
-            git("config", "user.name", "CalVer Tests")
+            git = init_repo(work)
             git("commit", "--allow-empty", "-qm", "Earlier")
             older = git("rev-parse", "HEAD")
             git("commit", "--allow-empty", "-qm", "Later")
@@ -136,15 +140,20 @@ class CalVerTests(unittest.TestCase):
                 select_latest(), {"tag": "v2026.12.29.10", "latest": "true"}
             )
             git("checkout", "--detach", older)
-            # A never-published older commit is not the latest even when
-            # allocated a numerically greater date/sequence on retry.
-            self.assertEqual(select_latest()["latest"], "false")
+            # A delayed, previously untagged ancestor receives no new tag.
+            self.assertEqual(select_latest(), {"tag": "", "latest": "false"})
             git("tag", "v2026.12.29.9")
             self.assertEqual(
                 select_latest(), {"tag": "v2026.12.29.9", "latest": "false"}
             )
+            git("tag", "v2026.12.29.11")
+            self.assertEqual(
+                select_latest(), {"tag": "v2026.12.29.11", "latest": "false"}
+            )
             git("checkout", "--detach", newer)
-            self.assertEqual(select_latest()["latest"], "true")
+            self.assertEqual(
+                select_latest(), {"tag": "v2026.12.29.10", "latest": "true"}
+            )
 
 
 if __name__ == "__main__":

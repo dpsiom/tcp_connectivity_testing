@@ -48,6 +48,7 @@ jobs:
           python3 .github/scripts/calver_tag.py --github-output "$GITHUB_OUTPUT"
 
       - name: Create GitHub release if absent
+        if: steps.tag_version.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag_version.outputs.tag }}
