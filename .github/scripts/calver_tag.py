@@ -42,29 +42,39 @@ def choose_tag(tags, head_tags, day):
     return base if sequence == 1 else f"{base}.{sequence}"
 
 
-def eligible_latest(tag, tags, head):
-    """A backfill must never replace a newer calendar release as Latest."""
-    target_key = tag_key(tag)
-    for other in tags:
-        key = tag_key(other)
-        if not key or other == tag:
-            continue
-        if key > target_key:
-            return False
-        # If the delayed commit predates another tagged release, it is a
-        # backfill even if publication happens on a later calendar day.
-        other_head = git("rev-parse", f"{other}^{{commit}}")
-        if other_head == head:
-            continue
-        ancestor = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", head, other_head],
-            check=False,
-        )
-        if ancestor.returncode == 0:
-            return False
-        if ancestor.returncode != 1:
-            ancestor.check_returncode()
+def is_ancestor(earlier, later):
+    """True for strict ancestry; operational Git errors are fatal."""
+    if earlier == later:
+        return False
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", earlier, later],
+        check=False,
+    )
+    if result.returncode == 1:
+        return False
+    result.check_returncode()
     return True
+
+
+def eligible_latest(tag, tags, head):
+    """Latest is the greatest calendar tag at an eligible commit tip."""
+    target_key = tag_key(tag)
+    candidates = [
+        (key, git("rev-parse", f"{other}^{{commit}}"))
+        for other in tags
+        if (key := tag_key(other)) and other != tag
+    ]
+    heads = {candidate_head for _, candidate_head in candidates} | {head}
+    # A delayed commit must not replace a tagged descendant as Latest.
+    if any(is_ancestor(head, candidate_head) for candidate_head in heads):
+        return False
+    # Exclude ancestry-rejected backfills from the competing versions;
+    # otherwise a later-dated ancestor could prevent a descendant retry
+    # that previously created its tag but failed to create its release.
+    return not any(
+        key > target_key and not any(is_ancestor(candidate_head, tip) for tip in heads)
+        for key, candidate_head in candidates
+    )
 
 
 def main():
@@ -76,19 +86,27 @@ def main():
         git("fetch", "origin", "--tags", "--no-recurse-submodules")
     head = git("rev-parse", "HEAD")
     head_tags = git("tag", "--points-at", head).splitlines()
-    tag = choose_tag(
-        git("tag", "--list").splitlines(),
-        head_tags,
-        datetime.now(timezone.utc).date(),
-    )
-    if not args.dry_run and tag not in head_tags:
+    tags = git("tag", "--list").splitlines()
+    if not any(tag_key(tag) for tag in head_tags) and any(
+        is_ancestor(head, git("rev-parse", f"{tag}^{{commit}}"))
+        for tag in tags
+        if tag_key(tag)
+    ):
+        # Do not allocate a misleading higher version for a delayed,
+        # previously untagged commit once its descendant has a CalVer tag.
+        tag = ""
+    else:
+        tag = choose_tag(tags, head_tags, datetime.now(timezone.utc).date())
+    if not args.dry_run and tag and tag not in head_tags:
         # A competing publisher cannot replace an existing tag: this is non-force.
         git("push", "origin", f"{head}:refs/tags/{tag}")
     if args.github_output:
         if not args.dry_run:
             # Refresh remote tags after any non-force publication.
             git("fetch", "origin", "--tags", "--no-recurse-submodules")
-        latest = eligible_latest(tag, git("tag", "--list").splitlines(), head)
+        latest = bool(tag) and eligible_latest(
+            tag, git("tag", "--list").splitlines(), head
+        )
         with args.github_output.open("a", encoding="utf-8") as output:
             output.write(f"tag={tag}\nlatest={str(latest).lower()}\n")
     else:
