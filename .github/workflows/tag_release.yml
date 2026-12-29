@@ -45,18 +45,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="$(python3 .github/scripts/calver_tag.py)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/calver_tag.py --github-output "$GITHUB_OUTPUT"
 
       - name: Create GitHub release if absent
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag_version.outputs.tag }}
+          LATEST: ${{ steps.tag_version.outputs.latest }}
         shell: bash
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists"
           else
-            gh release create "$TAG" --verify-tag --title "Release $TAG" --generate-notes
+            gh release create "$TAG" --verify-tag --title "Release $TAG" --generate-notes --latest="$LATEST"
           fi
